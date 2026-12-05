@@ -1,12 +1,17 @@
 // ==UserScript==
 // @name         Kindle セール一覧 タイトル別まとめ
 // @namespace    kindle-sale-grouper
-// @version      1.2.0
+// @version      1.4.0
 // @description  Amazon.co.jp のセール・検索一覧をタイトル別にまとめ、注文履歴は Kindle 以外を一覧表示する(非公式)
 // @match        https://www.amazon.co.jp/s*
+// @match        https://www.amazon.co.jp/amz-books/*
+// @match        https://www.amazon.co.jp/b?*
+// @match        https://www.amazon.co.jp/b/*
 // @match        https://www.amazon.co.jp/your-orders/orders*
 // @match        https://www.amazon.co.jp/gp/css/order-history*
 // @match        https://www.amazon.co.jp/gp/your-account/order-history*
+// @updateURL    https://rtforb-ab.github.io/kindle-grouper/kindle-grouper.user.js
+// @downloadURL  https://rtforb-ab.github.io/kindle-grouper/kindle-grouper.user.js
 // @grant        none
 // @run-at       document-idle
 // ==/UserScript==
@@ -14,6 +19,7 @@ window.__KSG_BUTTON__ = true;
 /*!
  * Kindle セール一覧 タイトル別まとめ
  * - セール・検索一覧: 全ページ読み込み、シリーズ(タイトル)単位にまとめて表示
+ * - セール特集ページ(amz-books/book-deals など): ページの node から対象一覧を組み立てて同様にまとめる
  * - 注文履歴: Kindle 以外を一覧表示し、Kindle はタイトル別に折りたたんで表示
  * Amazon 非公式のツールです。Amazon の仕様変更で動かなくなることがあります。
  */
@@ -21,6 +27,17 @@ window.__KSG_BUTTON__ = true;
   'use strict';
   // 2回目以降のクリックは、すでに読み込んだ本体でまとめ画面を開き直すだけ
   if (window.__ksgOpen) { window.__ksgOpen(); return; }
+
+  // ---- 版と配布元 ----
+  const VERSION = '1.4.0';   // 更新したら version.js とユーザースクリプトの @version も合わせる
+  const DEFAULT_SITE = 'https://rtforb-ab.github.io/kindle-grouper/';
+  const SELF_SRC = document.currentScript && document.currentScript.src || '';
+  // どの形で動いているか: ユーザースクリプト / ローダー型ブックマークレット(サイトから本体を読む) / 全部入りブックマークレット
+  const KIND = window.__KSG_BUTTON__ ? 'userscript'
+    : /\/kindle-grouper\.js(\?|$)/.test(SELF_SRC) ? 'loader'
+    : 'full';
+  const SITE = KIND === 'loader' ? new URL('./', SELF_SRC).href : DEFAULT_SITE;
+  const LOADER_REV = window.__KSG_LOADER__ || 0;   // ローダー側のコードの版 (古いローダーは 0)
 
   // ---- 共通設定 ----
   const DELAY_MS = 500;          // ページ取得の間隔 (短くしすぎるとブロックされやすい)
@@ -31,9 +48,17 @@ window.__KSG_BUTTON__ = true;
   // ---- ページの種類を URL で判別 ----
   const onAmazon = /(^|\.)amazon\.co\.jp$/.test(location.hostname);
   const path = location.pathname;
+  // セール特集ページ(/amz-books/book-deals/?node=… や /b?node=…)の対象ノード
+  function dealsNode() {
+    const p = new URL(location.href).searchParams;
+    const v = p.get('node') || p.get('navNode') || (location.href.match(/[?&](?:node|navNode)=(\d+)/) || [])[1];
+    return v && /^\d+$/.test(v) ? v : null;
+  }
+  const DEALS_NODE = onAmazon && (path.startsWith('/amz-books/') || path === '/b' || path.startsWith('/b/')) ? dealsNode() : null;
   const MODE = !onAmazon ? null
     : /^\/(your-orders\/orders|gp\/css\/order-history|gp\/your-account\/order-history)/.test(path) ? 'orders'
     : path.startsWith('/s') ? 'search'
+    : DEALS_NODE ? 'deals'
     : null;
 
   // ---- 共通: DOM と見た目 ----
@@ -54,6 +79,7 @@ window.__KSG_BUTTON__ = true;
   #ksg-hd input[type=text],#ksg-hd select{padding:5px 8px;border-radius:4px;border:0;font-size:13px}
   #ksg-hd button{padding:5px 12px;border-radius:4px;border:0;cursor:pointer;font-size:13px}
   #ksg-hd label{display:flex;align-items:center;gap:4px;cursor:pointer}
+  #ksg-hd a{color:#fff!important;text-decoration:underline}
   #ksg-stat{margin-left:auto}
   #ksg-msg{padding:8px 16px;color:#b12704}
   #ksg-msg:empty{display:none}
@@ -84,7 +110,10 @@ window.__KSG_BUTTON__ = true;
   .ksg-tbl a{color:#007185!important}
   .ksg-vols td{padding-left:44px}
   .ksg-note{color:#565959;font-size:11px}
-  .ksg-empty{padding:12px 16px;color:#565959}`;
+  .ksg-empty{padding:12px 16px;color:#565959}
+  #ksg-upd{display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding:8px 16px;background:#fff3cd;color:#111;border-bottom:1px solid #f0d58c}
+  #ksg-upd a{color:#007185!important;font-weight:bold}
+  #ksg-upd button{margin-left:auto;border:0;background:none;font-size:16px;cursor:pointer;color:#565959}`;
 
   function notice(text) {
     const n = el('div', { textContent: text });
@@ -125,7 +154,7 @@ window.__KSG_BUTTON__ = true;
   function cacheSet(key, v) { try { sessionStorage.setItem(key, JSON.stringify(v)); } catch (e) { /* 容量超過は無視 */ } }
 
   // =====================================================================
-  //  セール・検索一覧モード
+  //  セール・検索一覧モード (セール特集ページもここで扱う)
   // =====================================================================
   const Search = (() => {
     const SAFETY_MAX_PAGES = 60;   // 念のための上限 (Amazon 側は通常 20 ページで打ち切り)
@@ -133,8 +162,14 @@ window.__KSG_BUTTON__ = true;
       'price-desc-rank', 'review-rank', 'date-desc-rank'];
     const DROP_PARAMS = ['page', 'qid', 'ref', 'xpid', 'sprefix', 'crid'];
 
+    // 読み込み元: 検索一覧ならそのページ、セール特集ページならそのノードの検索一覧
+    const SOURCE = MODE === 'deals'
+      ? (() => { const u = new URL('/s', location.origin); u.searchParams.set('rh', 'n:' + DEALS_NODE); return u.toString(); })()
+      : location.href;
+    let fromPage = false;   // 検索一覧を読めず、表示中のページから読み取ったとき true
+
     function baseUrl() {
-      const u = new URL(location.href);
+      const u = new URL(SOURCE);
       DROP_PARAMS.forEach(p => u.searchParams.delete(p));
       return u;
     }
@@ -146,6 +181,12 @@ window.__KSG_BUTTON__ = true;
     }
     // クリック先: 今のセール(絞り込み条件)を保ったままタイトルで検索
     function searchUrl(name) {
+      if (fromPage) {
+        const u = new URL('/s', location.origin);
+        u.searchParams.set('k', name);
+        u.searchParams.set('i', 'digital-text');
+        return u.toString();
+      }
       const u = baseUrl();
       u.searchParams.delete('s');
       u.searchParams.set('k', name);
@@ -183,9 +224,42 @@ window.__KSG_BUTTON__ = true;
       return out;
     }
 
+    // 予備: 表示中のページ(セール特集ページなど)から、商品リンクを手がかりに読み取る
+    function parseCurrentPage() {
+      const byAsin = new Map();
+      document.querySelectorAll('a[href*="/dp/"], a[href*="/gp/product/"]').forEach(a => {
+        if (a.closest('#ksg-ov')) return;
+        const m = (a.getAttribute('href') || '').match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/);
+        if (!m) return;
+        const asin = m[1];
+        // 商品タイル: data-asin を持つ祖先か、画像を含む少し上の要素
+        let box = a.closest('[data-asin="' + asin + '"]');
+        if (!box) { box = a; for (let i = 0; i < 4 && box.parentElement && !box.querySelector('img'); i++) box = box.parentElement; }
+        let it = byAsin.get(asin);
+        if (!it) { it = { asin, title: '', img: null, price: null, seriesAsin: null, seriesName: null, total: null, vol: null }; byAsin.set(asin, it); }
+        const img = box.querySelector('img');
+        const text = (a.getAttribute('aria-label') || a.title || a.textContent || '').replace(/\s+/g, ' ').trim();
+        const cand = [text, img && img.alt ? img.alt.trim() : ''].filter(t => t && !/^[\s￥¥\d,.%OFFポイント]+$/i.test(t));
+        cand.forEach(t => { if (t.length > it.title.length) it.title = t; });
+        if (!it.img && img) it.img = img.currentSrc || img.getAttribute('src');
+        if (it.price == null) {
+          const p = box.querySelector('.a-price .a-offscreen');
+          const pt = p ? p.textContent : ((box.textContent || '').match(/[￥¥]\s?[\d,]+/) || [''])[0];
+          const n = parseInt(pt.replace(/[^\d]/g, ''), 10);
+          if (!isNaN(n)) it.price = n;
+        }
+      });
+      return [...byAsin.values()].filter(it => it.title).map(it => {
+        const s = it.title.match(/全(\d+)巻中第(\d+)巻[:：]\s*(.+)$/);
+        if (s) { it.total = +s[1]; it.vol = +s[2]; }
+        if (it.vol == null) it.vol = volumeOf(it.title);
+        return it;
+      });
+    }
+
     async function collect(multiSort, onProgress) {
       const items = new Map();
-      const current = new URL(location.href).searchParams.get('s');
+      const current = new URL(SOURCE).searchParams.get('s');
       const sorts = multiSort ? [current, ...ALL_SORTS.filter(s => s !== current)] : [current];
       let error = null;
       outer:
@@ -271,13 +345,22 @@ window.__KSG_BUTTON__ = true;
       const msg = document.getElementById('ksg-msg');
       const cacheKey = 'ksg:' + (multi ? 'M:' : 'S:') + baseUrl().toString();
       let data = force ? null : cacheGet(cacheKey);
+      let note = '';
+      fromPage = false;
       if (!data) {
         document.getElementById('ksg-grid').textContent = '';
         data = await collect(multi, t => { msg.textContent = t; });
-        if (!data.error) cacheSet(cacheKey, data);
+        if (!data.error && data.items.length) cacheSet(cacheKey, data);
+      }
+      if (MODE === 'deals' && data.items.length === 0) {
+        // セールの検索一覧が取れなかった: 表示中のページから読み取る
+        fromPage = true;
+        data = { items: parseCurrentPage(), error: null };
+        note = 'このセールを検索一覧として読み込めなかったため、表示中のページに出ている本だけをまとめています。' +
+          'ページを下までスクロールして(「もっと見る」があれば押して)から「再読み込み」を押すと増えます。';
       }
       state = { items: data.items, groups: group(data.items) };
-      msg.textContent = data.error ? `途中で停止しました (${data.error})。取得できた分だけ表示しています。` : '';
+      msg.textContent = data.error ? `途中で停止しました (${data.error})。取得できた分だけ表示しています。` : note;
       render();
     }
 
@@ -293,12 +376,17 @@ window.__KSG_BUTTON__ = true;
       const multi = el('input', { id: 'ksg-multi', type: 'checkbox' });
       const reload = el('button', { textContent: '再読み込み' });
       const close = el('button', { textContent: '閉じる' });
+      // セール特集ページでは、フィルタで絞れる検索一覧へのリンクを出す
+      const asList = MODE === 'deals'
+        ? el('a', { href: baseUrl().toString(), target: '_blank', rel: 'noopener', textContent: '検索一覧で開く',
+          title: 'このセールを Amazon の検索一覧で開きます。左のフィルタで絞ってからまとめると全件を拾いやすくなります' })
+        : null;
       const ov = el('div', { id: 'ksg-ov' }, [
         el('div', { id: 'ksg-hd' }, [
           el('b', { textContent: 'タイトル別まとめ' }), q, sort,
           el('label', { title: 'Amazon は1つの並び順につき20ページまでしか返さないため、並び順を変えて読み込み件数を増やします(時間がかかります)' },
             [multi, '全並び順で読み込む']),
-          reload, el('span', { id: 'ksg-stat' }), close,
+          reload, asList, el('span', { id: 'ksg-stat' }), close,
         ]),
         el('div', { id: 'ksg-msg' }),
         el('div', { id: 'ksg-grid' }),
@@ -570,10 +658,56 @@ window.__KSG_BUTTON__ = true;
   })();
 
   // =====================================================================
+  //  更新の確認
+  //  配布サイトの version.js(window.__ksgLatest を設定するだけのファイル)を読み、
+  //  新しい版があればまとめ画面の上に案内を出す。送る情報はなく、失敗しても何もしない。
+  // =====================================================================
+  function isNewer(a, b) {
+    const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number);
+    for (let i = 0; i < 3; i++) {
+      if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+    }
+    return false;
+  }
+  function showUpdate(latest) {
+    if (!latest || !latest.version) return;
+    let text, href, label;
+    if (KIND === 'loader') {
+      // 本体は毎回サイトから最新を読むので、ローダー部分が古すぎるときだけ案内する
+      if (!(LOADER_REV < (latest.minLoader || 0))) return;
+      text = 'ブックマークレットの登録内容が古くなっています。紹介ページで登録し直してください。';
+      href = SITE; label = '紹介ページを開く';
+    } else {
+      if (!isNewer(latest.version, VERSION)) return;
+      text = `新しい版 ${latest.version} があります(使用中: ${VERSION})` + (latest.notes ? ` — ${latest.notes}` : '');
+      if (KIND === 'userscript') { href = SITE + 'kindle-grouper.user.js'; label = '更新する'; }
+      else { href = SITE + '#full'; label = '紹介ページで登録し直す'; }
+    }
+    const ov = document.getElementById('ksg-ov');
+    if (!ov || document.getElementById('ksg-upd')) return;
+    const x = el('button', { textContent: '×', title: '閉じる' });
+    const bar = el('div', { id: 'ksg-upd' }, [
+      el('span', { textContent: text }),
+      el('a', { href, target: '_blank', rel: 'noopener', textContent: label }),
+      x,
+    ]);
+    x.addEventListener('click', () => bar.remove());
+    ov.querySelector('#ksg-hd').after(bar);
+  }
+  function checkUpdate() {
+    if (window.__ksgLatest) { showUpdate(window.__ksgLatest); return; }
+    const s = el('script', { src: SITE + 'version.js?v=' + Math.floor(Date.now() / 36e5) });
+    s.referrerPolicy = 'no-referrer';   // 見ていた Amazon のページの URL を送らない
+    s.onload = () => { s.remove(); showUpdate(window.__ksgLatest); };
+    s.onerror = () => s.remove();
+    document.head.append(s);
+  }
+
+  // =====================================================================
   //  起動
   // =====================================================================
   if (!MODE) {
-    notice('Amazon.co.jp のセール・検索一覧ページか、注文履歴ページで押してください');
+    notice('Amazon.co.jp のセール一覧・検索一覧ページか、注文履歴ページで押してください');
     return;
   }
   const impl = MODE === 'orders' ? Orders : Search;
@@ -581,6 +715,7 @@ window.__KSG_BUTTON__ = true;
     const ov = document.getElementById('ksg-ov');
     if (ov) { ov.style.display = ''; return; }
     impl.build();
+    checkUpdate();
   }
   document.head.append(el('style', { textContent: css }));
   window.__ksgOpen = openOverlay;

@@ -51,7 +51,7 @@
     </div>
     <p class="hint" id="err"></p>
     <ol>
-      <li>Amazon で Kindle のセール一覧(または検索結果)か、注文履歴を開く</li>
+      <li>Amazon で Kindle のセール一覧(セール特集ページ・検索結果)か、注文履歴を開く</li>
       <li>ブックマークバーの「Kindleまとめ」を押す</li>
       <li>読み込みが終わると、まとめ画面が表示されます(セール一覧20ページで約25秒、注文履歴は1年500件で約1分)</li>
     </ol>
@@ -64,7 +64,8 @@
     <p style="margin-top:0">Amazon は一覧を20ページ(約480冊)までしか表示しないため、大きなセールのままでは全件を拾えません。
       <b>まとめる前に、Amazon の一覧の左側にあるフィルタ(カテゴリ)で対象を絞っておく</b>と、結果を全部取れるようになるのでおすすめです。</p>
     <p><b>例:</b>「Kindleストア」→「Kindle本」→「マンガ」→「シリーズ第1巻」</p>
-    <p class="hint" style="margin-bottom:0">「シリーズ第1巻」まで絞ると各作品の1巻だけが並ぶので、セール中の作品を一覧するのにも便利です。</p>
+    <p class="hint">「シリーズ第1巻」まで絞ると各作品の1巻だけが並ぶので、セール中の作品を一覧するのにも便利です。</p>
+    <p class="hint" style="margin-bottom:0">セール特集ページから始めたときは、まとめ画面の「検索一覧で開く」で同じセールを検索一覧に切り替えてから絞れます。</p>
   </div>
 
   <h2>スマホで使う</h2>
@@ -85,6 +86,7 @@
     <li>作品ごとに表紙、「セール対象 ○冊 / 全○巻」、価格帯、合計金額を表示</li>
     <li>作品名での絞り込み、並べ替え(元の並び順 / 対象冊数 / 最安値 / 合計金額 / タイトル順)</li>
     <li>「全並び順で読み込む」で取りこぼしを減らせます(下の注意を参照。2〜3分かかります)</li>
+    <li>セール特集ページ(URL に <code>node=</code> が入ったページ)でも使えます。そのセールの対象一覧を組み立てて読み込みます</li>
   </ul>
   <p><b>注文履歴</b></p>
   <ul>
@@ -101,14 +103,16 @@
       <li>Amazon は1つの並び順につき20ページ(約480冊)までしか表示しないため、大きなセールでは全件を拾えません。先にフィルタで絞るのがおすすめです(上の「コツ」を参照)。</li>
       <li>読み込みはあなたのブラウザから普通のページ閲覧と同じように行います。何度も続けて実行すると、Amazon が確認画面を出して止まることがあります。その場合は少し時間をおいてください。</li>
       <li>シリーズ情報のない本(注文履歴の Kindle 本はすべて)は、タイトル文字から作品を推測してまとめるので、分かれて表示されることがあります。</li>
+      <li>セール特集ページの対象を一覧として読み込めなかったときは、表示中のページに出ている本だけをまとめます(下までスクロールしてから「再読み込み」で増えます)。</li>
     </ul>
   </div>
 
   <h2>そのほかの使い方</h2>
-  <details>
+  <details id="full">
     <summary>サイトに依存しない「全部入り」版</summary>
     <p>上のボタンは、押すたびにこのサイトから本体を読み込みます(更新が自動で反映されます)。
       こちらは本体を丸ごとブックマークに入れた版で、このサイトが止まっても使えますが、更新されたら登録し直す必要があります。</p>
+    <p class="hint">新しい版が出ると、まとめ画面の上に案内が出ます。そのときは古いブックマークを削除し、下のボタンをもう一度ブックマークバーへドラッグしてください。</p>
     <div class="bm-row"><a class="bm sub" id="bm-full" href="#" aria-disabled="true">Kindleまとめ(全部入り)</a></div>
     <textarea id="code-full" readonly></textarea>
     <button class="copy" data-target="code-full">コードをコピー</button>
@@ -116,7 +120,7 @@
   <details>
     <summary>Tampermonkey などのユーザースクリプトで使う</summary>
     <p>ユーザースクリプト拡張を入れている方は、<a href="kindle-grouper.user.js">kindle-grouper.user.js</a> を開くとインストールできます。
-      Amazon の一覧ページと注文履歴ページの右下に、まとめ画面を開くボタンが出ます。</p>
+      Amazon の一覧ページ・セール特集ページ・注文履歴ページの右下に、まとめ画面を開くボタンが出ます。</p>
   </details>
   <details>
     <summary>中身を確認したい</summary>
@@ -124,7 +128,7 @@
       Amazon の一覧ページや注文履歴を読み込んで並べ替えるだけで、外部への送信やデータの保存(ブラウザのタブ内の一時保存を除く)はしていません。</p>
   </details>
 
-  <footer>Amazon、Kindle は Amazon.com, Inc. またはその関連会社の商標です。本ツールは Amazon とは関係ありません。</footer>
+  <footer><span id="ver"></span>Amazon、Kindle は Amazon.com, Inc. またはその関連会社の商標です。本ツールは Amazon とは関係ありません。</footer>
 </main>
 
 <script>
@@ -132,10 +136,26 @@
   var scriptUrl = new URL('kindle-grouper.js', location.href).href;
 
   // ローダー型: 押すたびにこのサイトの本体を読み込む(1時間単位でキャッシュ更新)
-  var loader = "javascript:(function(){if(window.__ksgOpen){window.__ksgOpen();return}" +
+  // __KSG_LOADER__ はローダー部分の版。ローダーの中身を変えたら上げ、必要なら version.js の minLoader も上げる
+  var loader = "javascript:(function(){if(window.__ksgOpen){window.__ksgOpen();return}window.__KSG_LOADER__=1;" +
     "var s=document.createElement('script');s.src='" + scriptUrl + "?v='+Math.floor(Date.now()/36e5);" +
     "s.onerror=function(){alert('Kindleまとめ: 本体を読み込めませんでした')};document.body.appendChild(s)})()";
   setBookmarklet('bm-loader', 'code-loader', loader);
+
+  // 更新案内のリンク(#full)から来たら「全部入り」版を開いておく
+  if (location.hash === '#full') {
+    var full = document.getElementById('full');
+    full.open = true;
+    full.scrollIntoView();
+  }
+
+  // 最新版の番号を表示
+  var vs = document.createElement('script');
+  vs.src = 'version.js?v=' + Math.floor(Date.now() / 36e5);
+  vs.onload = function () {
+    if (window.__ksgLatest) document.getElementById('ver').textContent = '最新版: ' + window.__ksgLatest.version + '　';
+  };
+  document.head.appendChild(vs);
 
   if (location.protocol === 'file:') {
     document.getElementById('err').textContent =
