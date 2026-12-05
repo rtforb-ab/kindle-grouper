@@ -11,7 +11,7 @@
   if (window.__ksgOpen) { window.__ksgOpen(); return; }
 
   // ---- 版と配布元 ----
-  const VERSION = '1.5.2';   // 更新したら version.js とユーザースクリプトの @version も合わせる
+  const VERSION = '1.5.3';   // 更新したら version.js とユーザースクリプトの @version も合わせる
   const DEFAULT_SITE = 'https://rtforb-ab.github.io/kindle-grouper/';
   const SELF_SRC = document.currentScript && document.currentScript.src || '';
   // どの形で動いているか: ユーザースクリプト / ローダー型ブックマークレット(サイトから本体を読む) / 全部入りブックマークレット
@@ -303,37 +303,56 @@
         return !href || href === '#' || /^javascript:/i.test(href);
       });
     }
-    async function loadMoreAll(onProgress) {
-      const count = () => deepAll(document, 'bds-unified-book-faceout').length;
-      const waitGrow = async before => {
-        for (let w = 0; w < 40; w++) { await sleep(250); if (count() > before) return true; }
-        return false;
+    // 画面上の本を読み取りながら、一覧の続きを出すボタンを押していく。
+    // 押す前の本も含め、途中で一度でも表示された本はすべて残す(タブ切り替えなどで入れ替わっても失わない)
+    async function readDealsPage(onProgress, stats) {
+      const byAsin = new Map();
+      readPayloads(byAsin);
+      stats.embedded = byAsin.size;
+      readFaceouts(byAsin);
+      const shown = () => new Set(deepAll(document, 'bds-unified-book-faceout').map(f => f.getAttribute('data-csa-c-item-id')));
+      const waitChange = async before => {
+        for (let w = 0; w < 40; w++) {
+          await sleep(250);
+          const now = shown();
+          if (now.size !== before.size || [...now].some(a => !before.has(a))) return now;
+        }
+        return null;
       };
-      let good = null;   // 実際に本が増えたボタンの文言
+      const bad = new Set();   // 押すと一覧が入れ替わるだけのボタン(ジャンルのタブなど)
+      stats.clicks = 0;
       for (let n = 0; n < 200; n++) {
-        const before = count();
-        onProgress(`ページの「${good || 'その他'}」を押して本を読み込んでいます… (${before} 冊)`);
-        const btns = moreButtons();
-        if (good) btns.sort((a, b) => (clean(b.textContent) === good) - (clean(a.textContent) === good));
+        let before = shown();
+        onProgress(`ページの「${stats.button || 'その他'}」を押して本を読み込んでいます… (${byAsin.size} 冊)`);
         let grew = false;
+        // 前回効いたボタンを先に試す
+        const btns = moreButtons().filter(x => !bad.has(x))
+          .sort((x, y) => (clean(y.textContent) === stats.button) - (clean(x.textContent) === stats.button));
         for (const b of btns.slice(0, 4)) {
           b.scrollIntoView({ block: 'center' });
           b.click();
-          if (await waitGrow(before)) { grew = true; good = clean(b.textContent || b.value); break; }
+          const after = await waitChange(before);
+          readFaceouts(byAsin);
+          if (!after) continue;
+          if ([...before].every(a => after.has(a)) && after.size > before.size) {
+            grew = true; stats.clicks++; stats.button = clean(b.textContent || b.value);
+            break;
+          }
+          bad.add(b);
+          stats.skipped = (stats.skipped || []).concat(clean(b.textContent || b.value)).slice(0, 5);
+          before = after;   // 一覧が入れ替わったので、次のボタンは入れ替わった後と比べる
         }
         if (!grew) {
           // ボタンが無い・効かない: 下までスクロールすると読み込まれる作りかもしれないので一度だけ試す
           window.scrollTo(0, document.documentElement.scrollHeight);
-          if (!(await waitGrow(before))) return;
+          const after = await waitChange(before);
+          readFaceouts(byAsin);
+          if (!after) break;
         }
         await sleep(DELAY_MS);
       }
-    }
-    async function readDealsPage(onProgress) {
-      await loadMoreAll(onProgress);
-      const byAsin = new Map();
       readFaceouts(byAsin);
-      readPayloads(byAsin);
+      stats.shown = byAsin.size - stats.embedded;
       parseCurrentPage().forEach(it => { if (!byAsin.has(it.asin)) byAsin.set(it.asin, it); });
       return [...byAsin.values()].filter(it => it.title).map(it => {
         if (it.vol == null) it.vol = volumeOf(it.title);
@@ -479,15 +498,22 @@
         listLink.style.display = SOURCE ? '' : 'none';
         if (SOURCE) listLink.href = baseUrl().toString();
       }
-      if (MODE === 'deals' && (!data || data.items.length === 0)) {
-        // 検索一覧が使えない: ページの「もっと読み込む」を押し切って、画面上の本を読み取る
-        fromPage = true;
-        data = { items: await readDealsPage(progress), error: null };
-        note = 'このページに表示されたセール対象の本をまとめています(一覧の続きを出す「その他」ボタンは自動で押しています)。' +
-          'シリーズ情報が無いため、タイトルの文字からまとめています。';
+      if (MODE === 'deals') {
+        // セール特集ページ: 一覧(あれば)とページ上の本を合わせる。一覧の本はシリーズ情報があるので優先する
+        const stats = {};
+        const byAsin = new Map();
+        const list = data && !data.error ? data.items : [];
+        list.forEach(it => byAsin.set(it.asin, it));
+        (await readDealsPage(progress, stats)).forEach(it => { if (!byAsin.has(it.asin)) byAsin.set(it.asin, it); });
+        fromPage = list.length === 0;
+        data = { items: [...byAsin.values()], error: data && data.error };
+        note = `読み取り: ${SOURCE ? `対象タイトル一覧 ${list.length} 冊・` : ''}ページ埋め込み ${stats.embedded} 冊・画面上 ${stats.shown} 冊` +
+          `(重複を除いて ${data.items.length} 冊)。「${stats.button || 'その他'}」を ${stats.clicks} 回押しました` +
+          (stats.skipped ? `。押すと一覧が入れ替わるボタンは押すのをやめました: ${stats.skipped.join('、')}` : '') +
+          (fromPage ? '。シリーズ情報が無いため、タイトルの文字からまとめています。' : '');
       }
       state = { items: data.items, groups: group(data.items) };
-      msg.textContent = data.error ? `途中で停止しました (${data.error})。取得できた分だけ表示しています。` : note;
+      msg.textContent = (data.error ? `途中で停止しました (${data.error})。取得できた分だけ表示しています。` : '') + note;
       render();
     }
 
