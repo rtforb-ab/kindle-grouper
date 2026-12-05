@@ -11,7 +11,7 @@
   if (window.__ksgOpen) { window.__ksgOpen(); return; }
 
   // ---- 版と配布元 ----
-  const VERSION = '1.5.0';   // 更新したら version.js とユーザースクリプトの @version も合わせる
+  const VERSION = '1.5.1';   // 更新したら version.js とユーザースクリプトの @version も合わせる
   const DEFAULT_SITE = 'https://rtforb-ab.github.io/kindle-grouper/';
   const SELF_SRC = document.currentScript && document.currentScript.src || '';
   // どの形で動いているか: ユーザースクリプト / ローダー型ブックマークレット(サイトから本体を読む) / 全部入りブックマークレット
@@ -288,19 +288,41 @@
         byAsin.set(asin, it);
       });
     }
-    // 「もっと読み込む」を、本が増えなくなるまで押す
+    // 一覧の続きを出すボタン(「その他」など)を、本が増えなくなるまで押す
+    // ※ ページ内の AI アシスタント(Rufus)にも「もっと読み込む」ボタンがあるので除外する
+    const MORE_RE = /^(その他|もっと読み込む|さらに読み込む|さらに表示|もっと表示|結果をさらに表示)/;
+    function moreButtons() {
+      return deepAll(document, 'button, a, [role="button"], input[type="button"]').filter(b => {
+        if (b.disabled || b.closest('[id^="rufus"], [class*="rufus"], #navbar, #navFooter, #nav-main')) return false;
+        if (!MORE_RE.test(clean(b.textContent || b.value))) return false;
+        // ページを移動するふつうのリンク(カテゴリの「その他」など)は押さない
+        const href = b.tagName === 'A' ? (b.getAttribute('href') || '') : '';
+        return !href || href === '#' || /^javascript:/i.test(href);
+      });
+    }
     async function loadMoreAll(onProgress) {
       const count = () => deepAll(document, 'bds-unified-book-faceout').length;
+      const waitGrow = async before => {
+        for (let w = 0; w < 40; w++) { await sleep(250); if (count() > before) return true; }
+        return false;
+      };
+      let good = null;   // 実際に本が増えたボタンの文言
       for (let n = 0; n < 200; n++) {
-        const btn = deepAll(document, 'button, a, [role="button"]')
-          .find(b => /もっと読み込む/.test(clean(b.textContent)) && !b.disabled && b.getClientRects().length);
-        if (!btn) return;
         const before = count();
-        onProgress(`ページの「もっと読み込む」で本を読み込んでいます… (${before} 冊)`);
-        btn.click();
+        onProgress(`ページの「${good || 'その他'}」を押して本を読み込んでいます… (${before} 冊)`);
+        const btns = moreButtons();
+        if (good) btns.sort((a, b) => (clean(b.textContent) === good) - (clean(a.textContent) === good));
         let grew = false;
-        for (let w = 0; w < 40 && !grew; w++) { await sleep(250); grew = count() > before; }
-        if (!grew) return;
+        for (const b of btns.slice(0, 4)) {
+          b.scrollIntoView({ block: 'center' });
+          b.click();
+          if (await waitGrow(before)) { grew = true; good = clean(b.textContent || b.value); break; }
+        }
+        if (!grew) {
+          // ボタンが無い・効かない: 下までスクロールすると読み込まれる作りかもしれないので一度だけ試す
+          window.scrollTo(0, document.documentElement.scrollHeight);
+          if (!(await waitGrow(before))) return;
+        }
         await sleep(DELAY_MS);
       }
     }
@@ -458,7 +480,7 @@
         // 検索一覧が使えない: ページの「もっと読み込む」を押し切って、画面上の本を読み取る
         fromPage = true;
         data = { items: await readDealsPage(progress), error: null };
-        note = 'このページに表示されたセール対象の本をまとめています(「もっと読み込む」は自動で押しています)。' +
+        note = 'このページに表示されたセール対象の本をまとめています(一覧の続きを出す「その他」ボタンは自動で押しています)。' +
           'シリーズ情報が無いため、タイトルの文字からまとめています。';
       }
       state = { items: data.items, groups: group(data.items) };
