@@ -11,7 +11,7 @@
   if (window.__ksgOpen) { window.__ksgOpen(); return; }
 
   // ---- 版と配布元 ----
-  const VERSION = '1.5.4';   // 更新したら version.js とユーザースクリプトの @version も合わせる
+  const VERSION = '1.5.5';   // 更新したら version.js とユーザースクリプトの @version も合わせる
   const DEFAULT_SITE = 'https://rtforb-ab.github.io/kindle-grouper/';
   const SELF_SRC = document.currentScript && document.currentScript.src || '';
   // どの形で動いているか: ユーザースクリプト / ローダー型ブックマークレット(サイトから本体を読む) / 全部入りブックマークレット
@@ -291,18 +291,46 @@
         byAsin.set(asin, it);
       });
     }
-    // 一覧の続きを出すボタン(「その他」など)を、本が増えなくなるまで押す
+    // 一覧の続きを出すボタン(「その他」など)を探す。
+    // 新しいページでは <bds-button>その他</bds-button> のように、文字は部品の外側にあり、
+    // 中の本物のボタン(Shadow DOM 内)には slot で差し込まれるだけなので、文字のある要素から押す先をたどる。
     // ※ ページ内の AI アシスタント(Rufus)にも「もっと読み込む」ボタンがあるので除外する
     const MORE_RE = /^(その他|もっと読み込む|さらに読み込む|さらに表示|もっと表示|結果をさらに表示)/;
-    function moreButtons() {
-      return deepAll(document, 'button, a, [role="button"], input[type="button"]').filter(b => {
-        if (b.disabled || b.closest('[id^="rufus"], [class*="rufus"], #navbar, #navFooter, #nav-main')) return false;
-        if (!MORE_RE.test(clean(b.textContent || b.value))) return false;
+    const CLICKABLE = 'button, a, [role="button"], input[type="button"]';
+    function labelOf(e) {
+      let t = clean(e.textContent || e.value);
+      if (!t && e.querySelectorAll) {
+        t = clean([...e.querySelectorAll('slot')].map(s => s.assignedNodes({ flatten: true }).map(n => n.textContent).join('')).join(''));
+      }
+      return t;
+    }
+    function moreButtons(stats) {
+      const targets = [];
+      let texts = 0;
+      deepAll(document, '*').forEach(e => {
+        if (e.closest('[id^="rufus"], [class*="rufus"], #navbar, #navFooter, #nav-main')) return;
+        const t = labelOf(e);
+        if (!t || t.length > 20 || !MORE_RE.test(t)) return;
+        texts++;
+        // 押す先: 部品の中のボタン → 自分か祖先のボタン → 自分自身
+        const inner = e.shadowRoot && deepAll(e.shadowRoot, CLICKABLE)[0];
+        const target = inner || e.closest(CLICKABLE) || e;
+        if (target.disabled || targets.some(x => x.el === target)) return;
         // ページを移動するふつうのリンク(カテゴリの「その他」など)は押さない
-        const href = b.tagName === 'A' ? (b.getAttribute('href') || '') : '';
-        if (!href || href === '#' || /^javascript:/i.test(href)) return true;
-        try { const u = new URL(href, location.href); return u.origin === location.origin && u.pathname === location.pathname; } catch (e) { return false; }
+        if (target.tagName === 'A') {
+          const href = target.getAttribute('href') || '';
+          if (href && href !== '#' && !/^javascript:/i.test(href)) {
+            try {
+              const u = new URL(href, location.href);
+              if (u.origin !== location.origin || u.pathname !== location.pathname) return;
+            } catch (err) { return; }
+          }
+        }
+        targets.push({ el: target, label: t, real: target.matches(CLICKABLE) || !!e.shadowRoot });
       });
+      if (stats) stats.texts = texts;
+      // 本物のボタンを先に
+      return targets.sort((a, b) => b.real - a.real).map(x => Object.assign(x.el, { __ksgLabel: x.label }));
     }
     // ページの本は、スクロールして画面に入るまで表示されない(遅延表示)ので、
     // 少しずつ下までスクロールしながら読み取り、一覧の続きを出すボタンも押していく。
@@ -343,21 +371,21 @@
       const bad = new Set();   // 押しても本が増えなかったボタン
       stats.clicks = 0;
       for (let n = 0; n < 150; n++) {
-        const btns = moreButtons().filter(x => !bad.has(x))
-          .sort((x, y) => (clean(y.textContent) === stats.button) - (clean(x.textContent) === stats.button));
-        if (n === 0) stats.found = btns.map(b => clean(b.textContent || b.value)).slice(0, 5);
+        const btns = moreButtons(n === 0 ? stats : null).filter(x => !bad.has(x))
+          .sort((x, y) => (y.__ksgLabel === stats.button) - (x.__ksgLabel === stats.button));
+        if (n === 0) stats.found = btns.map(b => `${b.tagName.toLowerCase()}「${b.__ksgLabel}」`).slice(0, 5);
         let grew = false;
         for (const b of btns.slice(0, 4)) {
           const size = byAsin.size;
           b.scrollIntoView({ block: 'center' });
           await sleep(300);
           const y = window.scrollY;
-          onProgress(`ページの「${clean(b.textContent || b.value)}」を押して本を読み込んでいます… (${size} 冊)`);
+          onProgress(`ページの「${b.__ksgLabel}」を押して本を読み込んでいます… (${size} 冊)`);
           const h0 = pageHeight(), c0 = shownCount();
           press(b);
           await waitLoaded(b, h0, c0);
           await sweep(y - window.innerHeight);
-          if (byAsin.size > size) { grew = true; stats.clicks++; stats.button = clean(b.textContent || b.value); break; }
+          if (byAsin.size > size) { grew = true; stats.clicks++; stats.button = b.__ksgLabel; break; }
           bad.add(b);
         }
         if (!grew) break;
@@ -521,7 +549,7 @@
         data = { items: [...byAsin.values()], error: data && data.error };
         note = `読み取り: ${SOURCE ? `対象タイトル一覧 ${list.length} 冊・` : ''}ページ埋め込み ${stats.embedded} 冊・画面上 ${stats.shown} 冊` +
           `(重複を除いて ${data.items.length} 冊)。「${stats.button || 'その他'}」を ${stats.clicks} 回押しました` +
-          (stats.clicks === 0 ? `(見つかったボタン: ${(stats.found || []).join('、') || 'なし'})` : '') +
+          (stats.clicks === 0 ? `(見つかったボタン: ${(stats.found || []).join('、') || 'なし'}・文字の一致 ${stats.texts || 0} か所)` : '') +
           (fromPage ? '。シリーズ情報が無いため、タイトルの文字からまとめています。' : '');
       }
       state = { items: data.items, groups: group(data.items) };
