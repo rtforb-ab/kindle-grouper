@@ -11,7 +11,7 @@
   if (window.__ksgOpen) { window.__ksgOpen(); return; }
 
   // ---- 版と配布元 ----
-  const VERSION = '1.5.1';   // 更新したら version.js とユーザースクリプトの @version も合わせる
+  const VERSION = '1.5.2';   // 更新したら version.js とユーザースクリプトの @version も合わせる
   const DEFAULT_SITE = 'https://rtforb-ab.github.io/kindle-grouper/';
   const SELF_SRC = document.currentScript && document.currentScript.src || '';
   // どの形で動いているか: ユーザースクリプト / ローダー型ブックマークレット(サイトから本体を読む) / 全部入りブックマークレット
@@ -29,17 +29,20 @@
 
   // ---- ページの種類を URL で判別 ----
   const onAmazon = /(^|\.)amazon\.co\.jp$/.test(location.hostname);
-  const path = location.pathname;
+  // 表示言語つきの URL (/-/ja/… や /-/en/…) は言語部分を除いて判別する
+  const path = location.pathname.replace(/^\/-\/[a-z]{2}(?:_[a-z]{2})?(?=\/)/i, '');
   // セール特集ページ(/amz-books/book-deals/?node=… や /b?node=…)の対象ノード
   function dealsNode() {
     const p = new URL(location.href).searchParams;
     const v = p.get('node') || p.get('navNode') || (location.href.match(/[?&](?:node|navNode)=(\d+)/) || [])[1];
     return v && /^\d+$/.test(v) ? v : null;
   }
-  const DEALS_NODE = onAmazon && (path.startsWith('/amz-books/') || ((path === '/b' || path.startsWith('/b/')) && dealsNode()));
+  // URL で分からなくても、セール特集ページの本の部品(bds-unified-book-faceout)があればセール特集ページとして扱う
+  const DEALS_NODE = onAmazon && (path.includes('/amz-books/') || ((path === '/b' || path.startsWith('/b/')) && dealsNode())
+    || !!document.querySelector('bds-unified-book-faceout'));
   const MODE = !onAmazon ? null
     : /^\/(your-orders\/orders|gp\/css\/order-history|gp\/your-account\/order-history)/.test(path) ? 'orders'
-    : path.startsWith('/s') ? 'search'
+    : /^\/s(\/|$)/.test(path) ? 'search'
     : DEALS_NODE ? 'deals'
     : null;
 
@@ -833,7 +836,7 @@
   //  起動
   // =====================================================================
   if (!MODE) {
-    notice('Amazon.co.jp のセール一覧・検索一覧ページか、注文履歴ページで押してください');
+    notice(`Amazon.co.jp のセール一覧・検索一覧ページか、注文履歴ページで押してください (ver ${VERSION} / ${location.hostname}${location.pathname.slice(0, 60)})`);
     return;
   }
   const impl = MODE === 'orders' ? Orders : Search;
