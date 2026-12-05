@@ -3,7 +3,7 @@
 // minLoader: これより古いローダー型ブックマークレットには登録し直しを案内する(通常は 0 のまま)
 // notes: 更新案内に出す一言
 window.__ksgLatest = {
-  version: '1.4.0',
+  version: '1.5.0',
   minLoader: 0,
-  notes: '起動時に新しい版を確認するようにしました',
+  notes: 'セール特集ページ(amz-books)の読み取りを作り直しました',
 };
