@@ -33,6 +33,7 @@
   summary { cursor:pointer; font-weight:bold; }
   footer { margin-top: 48px; color: var(--sub); font-size: 13px; }
   #err { color:#b12704; font-size:14px; }
+  ul.history li { margin: 8px 0; }
 </style>
 </head>
 <body>
@@ -127,6 +128,16 @@
     <p>動いているコードは <a href="kindle-grouper.js">kindle-grouper.js</a> ですべてです。
       Amazon の一覧ページや注文履歴を読み込んで並べ替えるだけで、外部への送信やデータの保存(ブラウザのタブ内の一時保存を除く)はしていません。</p>
   </details>
+
+  <h2>バージョン履歴</h2>
+  <ul class="history">
+    <li><b>1.5.0</b>(2026-12-05)セール特集ページ(<code>amz-books/book-deals</code>)の読み取りを作り直しました。
+      「すべての対象タイトルを見る」の一覧があればそれを全ページ読み込み、無いときは「もっと読み込む」を自動で押し切ってから表示された本をまとめます。</li>
+    <li><b>1.4.0</b>(2026-12-05)セール特集ページで使えるようにしました。まとめ画面を開くときに新しい版を確認し、更新があれば案内を出すようにしました。
+      ユーザースクリプト版は自動で更新されるようになりました。</li>
+    <li><b>1.2.0</b>(2026-11-27)注文履歴に対応しました。Kindle 以外の買い物を一覧にし、Kindle 本は作品ごとに折りたたんでまとめます。</li>
+    <li><b>1.1.0</b>(2026-11-12)公開。セール・検索一覧を全ページ読み込み、作品ごとにまとめて表示します。</li>
+  </ul>
 
   <footer><span id="ver"></span>Amazon、Kindle は Amazon.com, Inc. またはその関連会社の商標です。本ツールは Amazon とは関係ありません。</footer>
 </main>
