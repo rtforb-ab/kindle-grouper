@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kindle セール一覧 タイトル別まとめ
 // @namespace    kindle-sale-grouper
-// @version      1.5.6
+// @version      1.5.7
 // @description  Amazon.co.jp のセール・検索一覧をタイトル別にまとめ、注文履歴は Kindle 以外を一覧表示する(非公式)
 // @match        https://www.amazon.co.jp/s*
 // @match        https://www.amazon.co.jp/amz-books/*
@@ -29,7 +29,7 @@ window.__KSG_BUTTON__ = true;
   if (window.__ksgOpen) { window.__ksgOpen(); return; }
 
   // ---- 版と配布元 ----
-  const VERSION = '1.5.6';   // 更新したら version.js とユーザースクリプトの @version も合わせる
+  const VERSION = '1.5.7';   // 更新したら version.js とユーザースクリプトの @version も合わせる
   const DEFAULT_SITE = 'https://rtforb-ab.github.io/kindle-grouper/';
   const SELF_SRC = document.currentScript && document.currentScript.src || '';
   // どの形で動いているか: ユーザースクリプト / ローダー型ブックマークレット(サイトから本体を読む) / 全部入りブックマークレット
@@ -335,8 +335,12 @@ window.__KSG_BUTTON__ = true;
     // 一覧の続きを出すボタン(「その他」など)を探す。
     // 新しいページでは <bds-button>その他</bds-button> のように、文字は部品の外側にあり、
     // 中の本物のボタン(Shadow DOM 内)には slot で差し込まれるだけなので、文字のある要素から押す先をたどる。
-    // ※ ページ内の AI アシスタント(Rufus)にも「もっと読み込む」ボタンがあるので除外する
+    // ※ AI アシスタント(Rufus)の履歴の「もっと読み込む」ボタンは除外する。
+    //   ただしセールの一覧(おすすめのモザイク表示)自体も Rufus の仕組みで描かれているので、Rufus 全体は除外しない
     const MORE_RE = /^(その他|もっと読み込む|さらに読み込む|さらに表示|もっと表示|結果をさらに表示)/;
+    const EXCLUDE = '#rufus-load-more-history-button, #navbar, #navFooter, #nav-main';
+    // 実ページで確認したボタン: <button aria-label="その他のおすすめを表示" data-testid="mosaic_card.bottomBtn">その他 …</button>
+    const KNOWN_MORE = '[data-testid="mosaic_card.bottomBtn"], [data-testid$=".bottomBtn"]';
     const CLICKABLE = 'button, a, [role="button"], input[type="button"]';
     function labelOf(e) {
       let t = clean(e.textContent || e.value);
@@ -348,9 +352,13 @@ window.__KSG_BUTTON__ = true;
     function moreButtons(stats) {
       const targets = [];
       let texts = 0;
+      deepAll(document, KNOWN_MORE).forEach(e => {
+        if (!e.disabled && !e.closest(EXCLUDE)) targets.push({ el: e, label: labelOf(e) || e.getAttribute('aria-label') || 'その他', real: 2 });
+      });
       deepAll(document, '*').forEach(e => {
-        if (e.closest('[id^="rufus"], [class*="rufus"], #navbar, #navFooter, #nav-main')) return;
-        const t = labelOf(e);
+        if (e.closest(EXCLUDE)) return;
+        let t = labelOf(e);
+        if (t && !MORE_RE.test(t) && e.matches(CLICKABLE)) t = clean(e.getAttribute('aria-label')) || t;
         if (!t || t.length > 20 || !MORE_RE.test(t)) return;
         texts++;
         // 押す先: 部品の中のボタン → 自分か祖先のボタン → 自分自身
@@ -367,7 +375,7 @@ window.__KSG_BUTTON__ = true;
             } catch (err) { return; }
           }
         }
-        targets.push({ el: target, label: t, real: target.matches(CLICKABLE) || !!e.shadowRoot });
+        targets.push({ el: target, label: t, real: (target.matches(CLICKABLE) || !!e.shadowRoot) ? 1 : 0 });
       });
       if (stats) stats.texts = texts;
       // 本物のボタンを先に
