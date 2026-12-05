@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kindle セール一覧 タイトル別まとめ
 // @namespace    kindle-sale-grouper
-// @version      1.5.3
+// @version      1.5.4
 // @description  Amazon.co.jp のセール・検索一覧をタイトル別にまとめ、注文履歴は Kindle 以外を一覧表示する(非公式)
 // @match        https://www.amazon.co.jp/s*
 // @match        https://www.amazon.co.jp/amz-books/*
@@ -29,7 +29,7 @@ window.__KSG_BUTTON__ = true;
   if (window.__ksgOpen) { window.__ksgOpen(); return; }
 
   // ---- 版と配布元 ----
-  const VERSION = '1.5.3';   // 更新したら version.js とユーザースクリプトの @version も合わせる
+  const VERSION = '1.5.4';   // 更新したら version.js とユーザースクリプトの @version も合わせる
   const DEFAULT_SITE = 'https://rtforb-ab.github.io/kindle-grouper/';
   const SELF_SRC = document.currentScript && document.currentScript.src || '';
   // どの形で動いているか: ユーザースクリプト / ローダー型ブックマークレット(サイトから本体を読む) / 全部入りブックマークレット
@@ -318,57 +318,69 @@ window.__KSG_BUTTON__ = true;
         if (!MORE_RE.test(clean(b.textContent || b.value))) return false;
         // ページを移動するふつうのリンク(カテゴリの「その他」など)は押さない
         const href = b.tagName === 'A' ? (b.getAttribute('href') || '') : '';
-        return !href || href === '#' || /^javascript:/i.test(href);
+        if (!href || href === '#' || /^javascript:/i.test(href)) return true;
+        try { const u = new URL(href, location.href); return u.origin === location.origin && u.pathname === location.pathname; } catch (e) { return false; }
       });
     }
-    // 画面上の本を読み取りながら、一覧の続きを出すボタンを押していく。
-    // 押す前の本も含め、途中で一度でも表示された本はすべて残す(タブ切り替えなどで入れ替わっても失わない)
+    // ページの本は、スクロールして画面に入るまで表示されない(遅延表示)ので、
+    // 少しずつ下までスクロールしながら読み取り、一覧の続きを出すボタンも押していく。
+    // 一度でも表示された本はすべて残す(タブ切り替えなどで入れ替わっても失わない)
     async function readDealsPage(onProgress, stats) {
       const byAsin = new Map();
       readPayloads(byAsin);
       stats.embedded = byAsin.size;
-      readFaceouts(byAsin);
-      const shown = () => new Set(deepAll(document, 'bds-unified-book-faceout').map(f => f.getAttribute('data-csa-c-item-id')));
-      const waitChange = async before => {
-        for (let w = 0; w < 40; w++) {
-          await sleep(250);
-          const now = shown();
-          if (now.size !== before.size || [...now].some(a => !before.has(a))) return now;
+      const startY = window.scrollY;
+      const pageHeight = () => document.documentElement.scrollHeight;
+      const shownCount = () => deepAll(document, 'bds-unified-book-faceout').length;
+      async function sweep(fromY) {
+        const step = Math.max(300, Math.floor(window.innerHeight * 0.8));
+        for (let y = Math.max(0, fromY), i = 0; i < 400; y += step, i++) {
+          window.scrollTo(0, y);
+          await sleep(350);
+          readFaceouts(byAsin);
+          onProgress(`ページをスクロールして本を読み込んでいます… (${byAsin.size} 冊)`);
+          if (y + window.innerHeight >= pageHeight()) break;
         }
-        return null;
-      };
-      const bad = new Set();   // 押すと一覧が入れ替わるだけのボタン(ジャンルのタブなど)
+      }
+      // リンク型のボタンでページを移動してしまわないよう、押したときの移動だけ止める
+      function press(b) {
+        const stop = e => e.preventDefault();
+        if (b.tagName === 'A') window.addEventListener('click', stop, { once: true });
+        b.click();
+        setTimeout(() => window.removeEventListener('click', stop), 0);
+      }
+      async function waitLoaded(b, h0, c0) {
+        for (let w = 0; w < 32; w++) {
+          await sleep(250);
+          if (pageHeight() !== h0 || shownCount() !== c0 || !b.isConnected || !b.getClientRects().length) break;
+        }
+        await sleep(500);
+      }
+
+      await sweep(0);
+      const bad = new Set();   // 押しても本が増えなかったボタン
       stats.clicks = 0;
-      for (let n = 0; n < 200; n++) {
-        let before = shown();
-        onProgress(`ページの「${stats.button || 'その他'}」を押して本を読み込んでいます… (${byAsin.size} 冊)`);
-        let grew = false;
-        // 前回効いたボタンを先に試す
+      for (let n = 0; n < 150; n++) {
         const btns = moreButtons().filter(x => !bad.has(x))
           .sort((x, y) => (clean(y.textContent) === stats.button) - (clean(x.textContent) === stats.button));
+        if (n === 0) stats.found = btns.map(b => clean(b.textContent || b.value)).slice(0, 5);
+        let grew = false;
         for (const b of btns.slice(0, 4)) {
+          const size = byAsin.size;
           b.scrollIntoView({ block: 'center' });
-          b.click();
-          const after = await waitChange(before);
-          readFaceouts(byAsin);
-          if (!after) continue;
-          if ([...before].every(a => after.has(a)) && after.size > before.size) {
-            grew = true; stats.clicks++; stats.button = clean(b.textContent || b.value);
-            break;
-          }
+          await sleep(300);
+          const y = window.scrollY;
+          onProgress(`ページの「${clean(b.textContent || b.value)}」を押して本を読み込んでいます… (${size} 冊)`);
+          const h0 = pageHeight(), c0 = shownCount();
+          press(b);
+          await waitLoaded(b, h0, c0);
+          await sweep(y - window.innerHeight);
+          if (byAsin.size > size) { grew = true; stats.clicks++; stats.button = clean(b.textContent || b.value); break; }
           bad.add(b);
-          stats.skipped = (stats.skipped || []).concat(clean(b.textContent || b.value)).slice(0, 5);
-          before = after;   // 一覧が入れ替わったので、次のボタンは入れ替わった後と比べる
         }
-        if (!grew) {
-          // ボタンが無い・効かない: 下までスクロールすると読み込まれる作りかもしれないので一度だけ試す
-          window.scrollTo(0, document.documentElement.scrollHeight);
-          const after = await waitChange(before);
-          readFaceouts(byAsin);
-          if (!after) break;
-        }
-        await sleep(DELAY_MS);
+        if (!grew) break;
       }
+      window.scrollTo(0, startY);
       readFaceouts(byAsin);
       stats.shown = byAsin.size - stats.embedded;
       parseCurrentPage().forEach(it => { if (!byAsin.has(it.asin)) byAsin.set(it.asin, it); });
@@ -527,7 +539,7 @@ window.__KSG_BUTTON__ = true;
         data = { items: [...byAsin.values()], error: data && data.error };
         note = `読み取り: ${SOURCE ? `対象タイトル一覧 ${list.length} 冊・` : ''}ページ埋め込み ${stats.embedded} 冊・画面上 ${stats.shown} 冊` +
           `(重複を除いて ${data.items.length} 冊)。「${stats.button || 'その他'}」を ${stats.clicks} 回押しました` +
-          (stats.skipped ? `。押すと一覧が入れ替わるボタンは押すのをやめました: ${stats.skipped.join('、')}` : '') +
+          (stats.clicks === 0 ? `(見つかったボタン: ${(stats.found || []).join('、') || 'なし'})` : '') +
           (fromPage ? '。シリーズ情報が無いため、タイトルの文字からまとめています。' : '');
       }
       state = { items: data.items, groups: group(data.items) };
