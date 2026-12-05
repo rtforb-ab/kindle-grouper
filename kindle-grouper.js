@@ -11,7 +11,7 @@
   if (window.__ksgOpen) { window.__ksgOpen(); return; }
 
   // ---- 版と配布元 ----
-  const VERSION = '1.5.5';   // 更新したら version.js とユーザースクリプトの @version も合わせる
+  const VERSION = '1.5.6';   // 更新したら version.js とユーザースクリプトの @version も合わせる
   const DEFAULT_SITE = 'https://rtforb-ab.github.io/kindle-grouper/';
   const SELF_SRC = document.currentScript && document.currentScript.src || '';
   // どの形で動いているか: ユーザースクリプト / ローダー型ブックマークレット(サイトから本体を読む) / 全部入りブックマークレット
@@ -20,6 +20,29 @@
     : 'full';
   const SITE = KIND === 'loader' ? new URL('./', SELF_SRC).href : DEFAULT_SITE;
   const LOADER_REV = window.__KSG_LOADER__ || 0;   // ローダー側のコードの版 (古いローダーは 0)
+
+  // ローダー型は、ブラウザに残った古い本体が使われることがある(最大1時間)。
+  // 先に最新版の番号を確かめ、古ければ版番号つきの URL で最新の本体を読み直す。
+  if (KIND === 'loader' && !window.__ksgFresh) {
+    window.__ksgFresh = true;
+    let done = false;
+    const run = latest => {
+      if (done) return;
+      done = true;
+      const v = latest && latest.version && latest.version !== VERSION ? latest.version : null;
+      const s = document.createElement('script');
+      s.src = v ? SITE + 'kindle-grouper.js?ver=' + encodeURIComponent(v) : SELF_SRC;
+      document.body.appendChild(s);
+    };
+    const vs = document.createElement('script');
+    vs.src = SITE + 'version.js?v=' + Math.floor(Date.now() / 6e4);
+    vs.referrerPolicy = 'no-referrer';
+    vs.onload = () => { vs.remove(); run(window.__ksgLatest); };
+    vs.onerror = () => { vs.remove(); run(null); };
+    document.head.appendChild(vs);
+    setTimeout(() => run(null), 3000);
+    return;
+  }
 
   // ---- 共通設定 ----
   const DELAY_MS = 500;          // ページ取得の間隔 (短くしすぎるとブロックされやすい)
@@ -891,7 +914,7 @@
   }
   function checkUpdate() {
     if (window.__ksgLatest) { showUpdate(window.__ksgLatest); return; }
-    const s = el('script', { src: SITE + 'version.js?v=' + Math.floor(Date.now() / 36e5) });
+    const s = el('script', { src: SITE + 'version.js?v=' + Math.floor(Date.now() / 6e4) });
     s.referrerPolicy = 'no-referrer';   // 見ていた Amazon のページの URL を送らない
     s.onload = () => { s.remove(); showUpdate(window.__ksgLatest); };
     s.onerror = () => s.remove();
