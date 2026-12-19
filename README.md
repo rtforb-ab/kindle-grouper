@@ -3,6 +3,8 @@
 Amazon の Kindle セール一覧は、同じ作品の1巻・2巻・3巻…で画面が埋まりがちです。
 このツールはセール対象を全ページ読み込み、**作品ごとに1枚のカード**にまとめて表示します。カードを押すと、そのセール内をその作品名で絞り込んだ Amazon の検索結果が開きます。
 
+**Kindle Cloud Reader のライブラリ**で使うと、持っている Kindle 本を全件読み込み、**CSV で保存**できます。
+
 **注文履歴**のページで使うと、Kindle 本で埋もれがちな注文履歴から **Kindle 以外の買い物だけを一覧**にし、Kindle 本は作品ごとに折りたたんでまとめます。
 
 **▶ 使い方とインストール: https://rtforb-ab.github.io/kindle-grouper/**
@@ -14,10 +16,10 @@ Amazon の Kindle セール一覧は、同じ作品の1巻・2巻・3巻…で�
 ### ブックマークレット(おすすめ・インストール不要)
 
 1. [紹介ページ](https://rtforb-ab.github.io/kindle-grouper/)の「Kindleまとめ」ボタンを、ブラウザのブックマークバーにドラッグ
-2. Amazon.co.jp で Kindle のセール一覧(セール特集ページ・検索結果)か、注文履歴を開く
+2. Amazon.co.jp で Kindle のセール一覧(セール特集ページ・検索結果)、注文履歴、または Kindle Cloud Reader のライブラリ(`read.amazon.co.jp/kindle-library`)を開く
 3. ブックマークバーの「Kindleまとめ」を押す
 
-開いているページの URL から、セール一覧用か注文履歴用かを自動で切り替えます。
+開いているページの URL から、セール一覧用・注文履歴用・所蔵一覧用を自動で切り替えます。
 
 スマホでの登録方法も紹介ページに載せています。
 
@@ -29,6 +31,8 @@ Amazon の Kindle セール一覧は、同じ作品の1巻・2巻・3巻…で�
   - 無いときは、ページの「もっと読み込む」を自動で押し切ってから、表示された本をまとめます。この場合はシリーズ情報が取れないため、タイトルの文字からまとめます。
   - 一覧を使えたときは、まとめ画面の「検索一覧で開く」から同じセールを Amazon の検索一覧で開けます。フィルタで絞りたいときに使ってください。
 - 注文履歴
+- Kindle Cloud Reader のライブラリ(`read.amazon.co.jp/kindle-library`)
+- コンテンツと端末の管理(`amazon.co.jp/hz/mycd/…`)
 
 ### コツ: 先にフィルタで絞ってからまとめる
 
@@ -43,7 +47,7 @@ Amazon は一覧を20ページ(約480冊)までしか表示しないため、大
 
 ### ユーザースクリプト
 
-Tampermonkey / Violentmonkey などを入れている方は、[kindle-grouper.user.js](https://rtforb-ab.github.io/kindle-grouper/kindle-grouper.user.js) を開くとインストールできます。Amazon の一覧ページ・セール特集ページ・注文履歴ページの右下に、まとめ画面を開くボタンが出ます。
+Tampermonkey / Violentmonkey などを入れている方は、[kindle-grouper.user.js](https://rtforb-ab.github.io/kindle-grouper/kindle-grouper.user.js) を開くとインストールできます。Amazon の一覧ページ・セール特集ページ・注文履歴ページ・Kindle Cloud Reader のライブラリの右下に、まとめ画面を開くボタンが出ます。
 
 ## まとめ画面でできること
 
@@ -61,6 +65,15 @@ Tampermonkey / Violentmonkey などを入れている方は、[kindle-grouper.us
 - **Kindle**: 全体を1つに折りたたみ、その中を作品ごと → 巻ごとの階層で表示(冊数・合計金額・最後に買った日)
 - 商品名での絞り込み(Kindle・それ以外の両方に効きます)
 - 1つの注文で複数の商品を買った場合、1点ごとの金額は分からないため「注文合計・○点」として注文全体の金額を表示します
+
+### 所蔵一覧
+
+- 持っている Kindle 本を全件読み込み(50冊ずつ)、作品ごと → 巻ごとに表示
+- 「CSVで保存」で `kindle_所蔵.csv` をダウンロード(BOM つき UTF-8 なので Excel でそのまま開けます)
+  - 列: タイトル・著者・購入日・ASIN・シリーズ(推測)・巻(推測)・入手方法・既読率
+- 「持っている本だけ」をオンにすると、Kindle Unlimited・Prime Reading・貸出・サンプルを除きます
+- タイトル・著者での絞り込み
+- いちばん確実なのは Kindle Cloud Reader のライブラリです。「コンテンツと端末の管理」でも動くようにしていますが、読み込めないときは Cloud Reader で押してください
 
 ## 制限
 

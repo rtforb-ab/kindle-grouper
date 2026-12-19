@@ -3,6 +3,7 @@
  * - セール・検索一覧: 全ページ読み込み、シリーズ(タイトル)単位にまとめて表示
  * - セール特集ページ(amz-books/book-deals など): 「すべての対象タイトルを見る」の一覧か、「もっと読み込む」で出した本をまとめる
  * - 注文履歴: Kindle 以外を一覧表示し、Kindle はタイトル別に折りたたんで表示
+ * - 所蔵一覧(Kindle Cloud Reader / コンテンツと端末の管理): 持っている Kindle 本を全件読み込み、CSV で保存
  * Amazon 非公式のツールです。Amazon の仕様変更で動かなくなることがあります。
  */
 (function () {
@@ -11,7 +12,7 @@
   if (window.__ksgOpen) { window.__ksgOpen(); return; }
 
   // ---- 版と配布元 ----
-  const VERSION = '1.5.7';   // 更新したら version.js とユーザースクリプトの @version も合わせる
+  const VERSION = '1.6.0';   // 更新したら version.js とユーザースクリプトの @version も合わせる
   const DEFAULT_SITE = 'https://rtforb-ab.github.io/kindle-grouper/';
   const SELF_SRC = document.currentScript && document.currentScript.src || '';
   // どの形で動いているか: ユーザースクリプト / ローダー型ブックマークレット(サイトから本体を読む) / 全部入りブックマークレット
@@ -63,7 +64,11 @@
   // URL で分からなくても、セール特集ページの本の部品(bds-unified-book-faceout)があればセール特集ページとして扱う
   const DEALS_NODE = onAmazon && (path.includes('/amz-books/') || ((path === '/b' || path.startsWith('/b/')) && dealsNode())
     || !!document.querySelector('bds-unified-book-faceout'));
+  // 所蔵一覧: 「コンテンツと端末の管理」(www.amazon.co.jp/hz/mycd/…) か Kindle Cloud Reader のライブラリ(read.amazon.co.jp)
+  const ON_READER = location.hostname === 'read.amazon.co.jp';
   const MODE = !onAmazon ? null
+    : ON_READER ? 'library'
+    : /^\/hz\/mycd(\/|$)/.test(path) ? 'library'
     : /^\/(your-orders\/orders|gp\/css\/order-history|gp\/your-account\/order-history)/.test(path) ? 'orders'
     : /^\/s(\/|$)/.test(path) ? 'search'
     : DEALS_NODE ? 'deals'
@@ -884,6 +889,264 @@
   })();
 
   // =====================================================================
+  //  所蔵一覧モード (Kindle Cloud Reader のライブラリ / コンテンツと端末の管理)
+  //  持っている Kindle 本を全件読み込み、作品ごとにまとめて表示し、CSV で保存する
+  // =====================================================================
+  const Library = (() => {
+    const READER_PAGE = 'https://read.amazon.co.jp/kindle-library';
+    const MAX_PAGES = 400;   // 念のための上限
+    // 読み放題・貸出・サンプルなど、持っていない本の種類
+    const NOT_OWNED = /unlimited|prime|koll|lending|rental|loan|sample|trial|reading/i;
+    const pick = (o, keys) => { for (const k of keys) if (o && o[k] != null && o[k] !== '') return o[k]; return null; };
+    const csrf = () => {
+      if (window.csrfToken) return window.csrfToken;
+      for (const sc of document.querySelectorAll('script')) {
+        const m = sc.textContent.match(/csrfToken["']?\s*[:=]\s*["']([^"']+)["']/);
+        if (m) return m[1];
+      }
+      const inp = document.querySelector('input[name="csrfToken"], meta[name="csrf-token"]');
+      return inp ? (inp.value || inp.content) : null;
+    };
+    function dateOf(v) {
+      if (v == null || v === '') return '';
+      if (typeof v === 'number' || /^\d{10,13}$/.test(v)) {
+        const n = Number(v);
+        const d = new Date(n < 1e12 ? n * 1000 : n);
+        return isNaN(d) ? '' : d.toLocaleDateString('sv-SE');   // YYYY-MM-DD
+      }
+      const s = String(v).normalize('NFKC');
+      const m = s.match(/(\d{4})[年\/\-.](\d{1,2})[月\/\-.](\d{1,2})/);
+      if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+      const d = new Date(s);
+      return isNaN(d) ? s : d.toLocaleDateString('sv-SE');
+    }
+    function authorsOf(a) {
+      const list = Array.isArray(a) ? a : (a ? String(a).split(/\s*[,、]\s*/) : []);
+      return list.map(x => String(typeof x === 'object' ? (x.name || x.authorName || '') : x).replace(/[:：]\s*$/, '').trim())
+        .filter(Boolean).join(' / ');
+    }
+    function toBook(it) {
+      const title = String(pick(it, ['title', 'productTitle', 'name']) || '').trim();
+      return {
+        asin: pick(it, ['asin', 'ASIN']) || '',
+        title,
+        authors: authorsOf(pick(it, ['authors', 'author', 'authorNames'])),
+        date: dateOf(pick(it, ['acquiredDate', 'acquiredTime', 'acquisitionDate', 'purchaseDate', 'orderDate'])),
+        origin: String(pick(it, ['originType', 'origin', 'ownershipType']) || ''),
+        read: pick(it, ['percentageRead', 'readingProgress']),
+        img: pick(it, ['productUrl', 'productImage', 'imageUrl', 'coverUrl']),
+        comic: !!pick(it, ['mangaOrComicAsin', 'isComic']),
+      };
+    }
+
+    // 1) Kindle Cloud Reader: /kindle-library/search を 50 冊ずつ
+    async function fromReader(onProgress) {
+      const books = [];
+      let token = null, error = null;
+      for (let p = 0; p < MAX_PAGES; p++) {
+        onProgress(`読み込み中… ${p + 1} ページ目 (${books.length} 冊)`);
+        const u = new URL('/kindle-library/search', location.origin);
+        u.searchParams.set('query', '');
+        u.searchParams.set('libraryType', 'BOOKS');
+        u.searchParams.set('sortType', 'acquisition_desc');
+        u.searchParams.set('querySize', '50');
+        if (token) u.searchParams.set('paginationToken', token);
+        let j;
+        try {
+          const res = await fetch(u, { credentials: 'include' });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          j = await res.json();
+        } catch (e) { error = e.message; break; }
+        const list = j.itemsList || j.items || [];
+        list.forEach(it => books.push(toBook(it)));
+        token = j.paginationToken;
+        if (!token || !list.length) break;
+        await sleep(DELAY_MS);
+      }
+      return { books, error };
+    }
+
+    // 2) コンテンツと端末の管理: 新旧2通りの API を順に試す
+    async function postForm(url, params) {
+      const res = await fetch(url, {
+        method: 'POST', credentials: 'include',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams(params),
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const t = await res.text();
+      try { return JSON.parse(t); } catch (e) { throw new Error('JSON ではない応答: ' + t.slice(0, 80)); }
+    }
+    function pageNew(token, start, size) {
+      return postForm('/hz/mycd/digital-console/ajax', {
+        activity: 'GetContentOwnershipData',
+        activityInput: JSON.stringify({
+          contentType: 'Ebook', contentCategoryReference: 'booksAll', itemStatusList: ['Active'],
+          showSharedContent: true, fetchCriteria: { sortOrder: 'DESCENDING', sortIndex: 'DATE', startIndex: start, batchSize: size, totalContentCount: -1 },
+          surfaceType: 'LargeDesktop',
+        }),
+        clientId: 'MYCD_WebService', csrfToken: token,
+      }).then(j => j.GetContentOwnershipData || j);
+    }
+    function pageOld(token, start, size) {
+      return postForm('/hz/mycd/ajax', {
+        data: JSON.stringify({ param: { OwnershipData: {
+          sortOrder: 'DESCENDING', sortIndex: 'DATE', startIndex: start, batchSize: size,
+          contentType: 'Ebook', itemStatus: ['Active'], originType: ['Purchase', 'Pottermore', 'ComicsUnlimited', 'KindleUnlimited', 'Prime', 'PublicLibraryLending', 'PersonalLending', 'Rental', 'Sample', 'Free'],
+        } } }),
+        csrfToken: token,
+      }).then(j => j.OwnershipData || j);
+    }
+    async function fromConsole(onProgress) {
+      const token = csrf();
+      if (!token) return { books: [], error: 'ページから必要な情報(csrfToken)が見つかりませんでした' };
+      const size = 200;
+      let fetchPage = null, lastErr = '';
+      for (const f of [pageNew, pageOld]) {
+        try {
+          const r = await f(token, 0, size);
+          if (r && (r.items || r.success)) { fetchPage = f; break; }
+          lastErr = '想定外の応答';
+        } catch (e) { lastErr = e.message; }
+      }
+      if (!fetchPage) return { books: [], error: lastErr };
+      const books = [];
+      let error = null;
+      for (let p = 0; p < MAX_PAGES; p++) {
+        onProgress(`読み込み中… ${p + 1} ページ目 (${books.length} 冊)`);
+        let r;
+        try { r = await fetchPage(token, p * size, size); } catch (e) { error = e.message; break; }
+        const list = r.items || [];
+        list.forEach(it => books.push(toBook(it)));
+        if (!list.length || r.hasMoreItems === false || (r.numberOfItems && books.length >= r.numberOfItems)) break;
+        await sleep(DELAY_MS);
+      }
+      return { books, error };
+    }
+
+    function group(books) {
+      const map = new Map();
+      books.forEach((b, i) => {
+        b.series = normalizeTitle(b.title);
+        b.vol = volumeOf(b.title);
+        let g = map.get(b.series);
+        if (!g) { g = { name: b.series, rows: [], order: i, latest: '' }; map.set(b.series, g); }
+        g.rows.push(b);
+        if (b.date > g.latest) g.latest = b.date;
+      });
+      const gs = [...map.values()];
+      gs.forEach(g => g.rows.sort((a, b) => (a.vol ?? 1e9) - (b.vol ?? 1e9)));
+      return gs;
+    }
+
+    let state = { all: [], books: [], groups: [], error: null };
+
+    function visible() {
+      const owned = document.getElementById('ksg-owned').checked;
+      return state.all.filter(b => !owned || !NOT_OWNED.test(b.origin));
+    }
+
+    function render() {
+      const body = document.getElementById('ksg-body');
+      const q = norm(document.getElementById('ksg-q').value.trim());
+      state.books = visible();
+      state.groups = group(state.books);
+      const gs = state.groups
+        .map(g => (!q || norm(g.name).includes(q) ? g : { ...g, rows: g.rows.filter(r => norm(r.title).includes(q) || norm(r.authors).includes(q)) }))
+        .filter(g => g.rows.length)
+        .sort((a, b) => a.name.localeCompare(b.name, 'ja'));
+      body.textContent = '';
+      const sec = el('div', { className: 'ksg-sec' }, [el('h3', { textContent: `所蔵 ${gs.length} タイトル / ${gs.reduce((s, g) => s + g.rows.length, 0)} 冊` })]);
+      gs.forEach(g => {
+        const t = el('details', { className: 'ksg-title' }, [
+          el('summary', {}, [
+            el('span', { className: 'ksg-tname', textContent: g.name }),
+            el('span', { className: 'ksg-meta', textContent: `${g.rows.length}冊・最終 ${g.latest || '-'}` }),
+          ]),
+        ]);
+        t.addEventListener('toggle', () => {
+          if (!t.open || t.querySelector('table')) return;
+          const tbl = el('table', { className: 'ksg-tbl ksg-vols' });
+          g.rows.forEach(r => tbl.append(el('tr', {}, [
+            el('td', { className: 'd', textContent: r.date }),
+            el('td', {}, [r.asin ? el('a', { href: 'https://www.amazon.co.jp/dp/' + r.asin, target: '_blank', rel: 'noopener', textContent: r.title }) : r.title]),
+            el('td', { textContent: r.authors }),
+          ])));
+          t.append(tbl);
+        });
+        sec.append(t);
+      });
+      if (!gs.length) sec.append(el('div', { className: 'ksg-empty', textContent: '該当なし' }));
+      body.append(sec);
+      document.getElementById('ksg-stat').textContent = `${state.groups.length} タイトル / ${state.books.length} 冊`;
+    }
+
+    // CSV: Excel で文字化けしないよう BOM つき UTF-8
+    function saveCsv() {
+      const q = v => { v = v == null ? '' : String(v); return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+      const head = ['タイトル', '著者', '購入日', 'ASIN', 'シリーズ(推測)', '巻(推測)', '入手方法', '既読率'];
+      const lines = [head.join(',')].concat(state.books.map(b =>
+        [b.title, b.authors, b.date, b.asin, b.series, b.vol, b.origin, b.read].map(q).join(',')));
+      const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv' });
+      const a = el('a', { href: URL.createObjectURL(blob), download: 'kindle_所蔵.csv' });
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    }
+
+    async function load(force) {
+      const msg = document.getElementById('ksg-msg');
+      const cacheKey = 'ksg:library:' + location.hostname;
+      let data = force ? null : cacheGet(cacheKey);
+      if (!data) {
+        document.getElementById('ksg-body').textContent = '';
+        data = await (ON_READER ? fromReader : fromConsole)(t => { msg.textContent = t; });
+        if (!data.error && data.books.length) cacheSet(cacheKey, data);
+      }
+      state.all = data.books;
+      state.error = data.error;
+      msg.textContent = '';
+      if (data.error) {
+        msg.append(`途中で停止しました (${data.error})。` + (data.books.length ? '取得できた分だけ表示しています。' : ''));
+        if (!ON_READER) {
+          msg.append(' うまくいかないときは ');
+          msg.append(el('a', { href: READER_PAGE, target: '_blank', rel: 'noopener', textContent: 'Kindle Cloud Reader のライブラリ' }));
+          msg.append(' で押してみてください。');
+        }
+      }
+      document.getElementById('ksg-csv').disabled = !state.all.length;
+      render();
+    }
+
+    function build() {
+      const q = el('input', { id: 'ksg-q', type: 'text', placeholder: 'タイトル・著者で絞り込み' });
+      const owned = el('input', { id: 'ksg-owned', type: 'checkbox', checked: true });
+      const csv = el('button', { id: 'ksg-csv', textContent: 'CSVで保存', disabled: true });
+      const reload = el('button', { textContent: '再読み込み' });
+      const close = el('button', { textContent: '閉じる' });
+      const ov = el('div', { id: 'ksg-ov' }, [
+        el('div', { id: 'ksg-hd' }, [
+          el('b', { textContent: 'Kindle 所蔵一覧' }), q,
+          el('label', { title: 'Kindle Unlimited・Prime Reading・貸出・サンプルを除きます' }, [owned, '持っている本だけ']),
+          csv, reload, el('span', { id: 'ksg-stat' }), close,
+        ]),
+        el('div', { id: 'ksg-msg' }),
+        el('div', { id: 'ksg-body' }),
+      ]);
+      document.body.append(ov);
+      q.addEventListener('input', render);
+      owned.addEventListener('change', render);
+      csv.addEventListener('click', saveCsv);
+      reload.addEventListener('click', () => load(true));
+      close.addEventListener('click', () => { ov.style.display = 'none'; });
+      load(false);
+    }
+
+    return { build, buttonLabel: '所蔵一覧・CSV保存' };
+  })();
+
+  // =====================================================================
   //  更新の確認
   //  配布サイトの version.js(window.__ksgLatest を設定するだけのファイル)を読み、
   //  新しい版があればまとめ画面の上に案内を出す。送る情報はなく、失敗しても何もしない。
@@ -933,10 +1196,10 @@
   //  起動
   // =====================================================================
   if (!MODE) {
-    notice(`Amazon.co.jp のセール一覧・検索一覧ページか、注文履歴ページで押してください (ver ${VERSION} / ${location.hostname}${location.pathname.slice(0, 60)})`);
+    notice(`Amazon.co.jp のセール一覧・検索一覧ページ、注文履歴ページ、Kindle Cloud Reader のライブラリで押してください (ver ${VERSION} / ${location.hostname}${location.pathname.slice(0, 60)})`);
     return;
   }
-  const impl = MODE === 'orders' ? Orders : Search;
+  const impl = MODE === 'orders' ? Orders : MODE === 'library' ? Library : Search;
   function openOverlay() {
     const ov = document.getElementById('ksg-ov');
     if (ov) { ov.style.display = ''; return; }
