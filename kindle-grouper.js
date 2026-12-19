@@ -12,7 +12,7 @@
   if (window.__ksgOpen) { window.__ksgOpen(); return; }
 
   // ---- 版と配布元 ----
-  const VERSION = '1.6.0';   // 更新したら version.js とユーザースクリプトの @version も合わせる
+  const VERSION = '1.6.1';   // 更新したら version.js とユーザースクリプトの @version も合わせる
   const DEFAULT_SITE = 'https://rtforb-ab.github.io/kindle-grouper/';
   const SELF_SRC = document.currentScript && document.currentScript.src || '';
   // どの形で動いているか: ユーザースクリプト / ローダー型ブックマークレット(サイトから本体を読む) / 全部入りブックマークレット
@@ -926,12 +926,19 @@
         .filter(Boolean).join(' / ');
     }
     function toBook(it) {
-      const title = String(pick(it, ['title', 'productTitle', 'name']) || '').trim();
+      const title = String(pick(it, ['title', 'productTitle', 'name']) || '').replace(/\s*\(Japanese Edition\)\s*$/i, '').trim();
+      let rawDate = pick(it, ['acquiredDate', 'acquiredTime', 'acquisitionDate', 'purchaseDate', 'orderDate']);
+      if (rawDate == null) {
+        // 項目名が分からないので、日付らしい値を持つ date/time/acquired を含む項目を使う
+        const k = Object.keys(it || {}).find(k => /acqui|purchas|order|date|time/i.test(k) && !/release|publi|last|access|expir|modif/i.test(k)
+          && dateOf(it[k]) && /^\d{4}-\d{2}-\d{2}$/.test(dateOf(it[k])));
+        if (k) rawDate = it[k];
+      }
       return {
         asin: pick(it, ['asin', 'ASIN']) || '',
         title,
         authors: authorsOf(pick(it, ['authors', 'author', 'authorNames'])),
-        date: dateOf(pick(it, ['acquiredDate', 'acquiredTime', 'acquisitionDate', 'purchaseDate', 'orderDate'])),
+        date: dateOf(rawDate),
         origin: String(pick(it, ['originType', 'origin', 'ownershipType']) || ''),
         read: pick(it, ['percentageRead', 'readingProgress']),
         img: pick(it, ['productUrl', 'productImage', 'imageUrl', 'coverUrl']),
@@ -1024,11 +1031,50 @@
       return { books, error };
     }
 
+    // ---- 書名からシリーズ名と巻を取り出す (所蔵一覧用) ----
+    const LABEL_RE = /(コミックス|コミック|文庫|COMICS|comics|ノベルス|BOOKS|Books|新書|シリーズ|Kindle版|DIGITAL|Digital|ブックス|ノベル)/;
+    const tidy = s => s.trim().replace(/[\s:：\-―~〜,、]+$/, '').trim();
+    function cleanTitle(t) {
+      let s = String(t || '').normalize('NFKC').trim().replace(/\s*\(Japanese Edition\)\s*$/i, '');
+      s = s.replace(/^【([^】]*)】/, '$1')                  // 先頭の【推しの子】は書名の一部
+        .replace(/【[^】]*】|\[雑誌\]|\[[^\]]*版\]/g, ' ');
+      s = s.replace(/\s*[(（][^()（）]*[)）]/g, m => (LABEL_RE.test(m) ? ' ' : m));   // (○○コミックス) を除く
+      return s.replace(/\s+/g, ' ').trim();
+    }
+    function seriesVol(title) {
+      const s = cleanTitle(title);
+      let m;
+      if ((m = s.match(/^(.*?)\s*\d{4}年.*?号/)) && m[1]) return [tidy(m[1]), null];                        // 雑誌 2019年28号
+      if ((m = s.match(/^第\s*(\d{1,3})\s*巻\s+(.+)$/))) return [tidy(m[2]), +m[1]];                       // 第1巻 兵器少女
+      if ((m = s.match(/^(.*?)\s*「[^」]*?(\d{1,3})\s*」.*$/)) && m[1].length >= 2) return [tidy(m[1]), +m[2]];  // 第三部「…!7」
+      if ((m = s.match(/^(.{2,}?)\s*第?\s*(\d{1,3})\s*(?:巻|話|集)(?:\S*版|\(完\))?(?:[\s:：].*)?$/))) return [tidy(m[1]), +m[2]];  // 4巻: レーベル
+      if ((m = s.match(/^(.{2,}?)\s*[(（]\s*(\d{1,3})\s*[)）](?:\s*\S.*)?$/))) return [tidy(m[1]), +m[2]];     // 名前(5) 副題
+      if ((m = s.match(/^(.{2,}?\D)\s*(\d{1,3})\s*[:：~〜\-―‐「(（\[].*$/)) && !/\d$/.test(m[1])) return [tidy(m[1]), +m[2]];  // 殺戮の王4: 副題
+      if ((m = s.match(/^(.{2,}?)\s+(?:vol\.?\s*)?(\d{1,3})(?:\s+\S.*)?$/i))) return [tidy(m[1]), +m[2]];  // 名前 12
+      if ((m = s.match(/^(.{2,}?)\s+([上中下])巻?$/))) return [tidy(m[1]), { 上: 1, 中: 2, 下: 3 }[m[2]]];
+      return [tidy(s), null];
+    }
+    // 「SUGAR(シュガー)4」のように数字がくっついた書名は、同じ名前で番号違いが2冊以上あるときだけまとめる
+    function mergeGlued(pairs) {
+      const GLUED = /^(.*\D)(\d{1,3})(?:\s.*)?$/;
+      const nums = new Map();
+      pairs.forEach(([s, v]) => {
+        const m = v == null && s.match(GLUED);
+        if (m) { const b = tidy(m[1]); if (!nums.has(b)) nums.set(b, new Set()); nums.get(b).add(+m[2]); }
+      });
+      const known = new Set(pairs.filter(([s]) => !GLUED.test(s)).map(([s]) => s));
+      return pairs.map(([s, v]) => {
+        const m = v == null && s.match(GLUED);
+        if (m) { const b = tidy(m[1]); if (b.length >= 2 && (nums.get(b).size >= 2 || known.has(b))) return [b, +m[2]]; }
+        return [s, v];
+      });
+    }
+
     function group(books) {
       const map = new Map();
+      const pairs = mergeGlued(books.map(b => seriesVol(b.title)));
       books.forEach((b, i) => {
-        b.series = normalizeTitle(b.title);
-        b.vol = volumeOf(b.title);
+        [b.series, b.vol] = pairs[i];
         let g = map.get(b.series);
         if (!g) { g = { name: b.series, rows: [], order: i, latest: '' }; map.set(b.series, g); }
         g.rows.push(b);

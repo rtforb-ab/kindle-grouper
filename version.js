@@ -3,7 +3,7 @@
 // minLoader: これより古いローダー型ブックマークレットには登録し直しを案内する(通常は 0 のまま)
 // notes: 更新案内に出す一言
 window.__ksgLatest = {
-  version: '1.6.0',
+  version: '1.6.1',
   minLoader: 0,
-  notes: 'Kindle の所蔵一覧を CSV で保存できるようにしました',
+  notes: '所蔵一覧のシリーズのまとめ方と購入日を直しました',
 };
